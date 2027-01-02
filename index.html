@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:;worker-src blob:;connect-src blob: data:;img-src blob: data:;media-src blob: mediastream:;style-src 'unsafe-inline';form-action 'none';base-uri 'none'"><title>Volumenspur 1.7.0 – Geometrieverbesserung</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:;worker-src blob:;connect-src blob: data:;img-src blob: data:;media-src blob: mediastream:;style-src 'unsafe-inline';form-action 'none';base-uri 'none'"><title>Volumenspur 1.8.0 – Geometrie und Armhaltung</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fff,#14181b);--ink:light-dark(#15191c,#f1f3f2);--soft:light-dark(#f1ede6,#20272b);--mut:light-dark(#59626a,#a3adb3);--line:light-dark(#d8d2c8,#36414a);--acc:light-dark(#b3401f,#ff8a63);--accink:light-dark(#fff,#1c0d06);--bad:light-dark(#9c1c1c,#ff9b9b)}
@@ -470,7 +470,7 @@ function rebuild(frames,camT,Hb,opt={},prog=()=>{}){
   const vh=meshVolume(Mhead)*1000;prog(.97);
   const smooth=netzBeruhigen(Mhead),{mesh:M3,...surfaceStats}=smooth,v3=meshVolume(M3)*1000;
   if(!(v3>0&&Number.isFinite(v3)))throw Error('Das verbesserte Modell ergab kein gültiges Volumen.');
-  prog(1);return{basis:v0,raw:vraw,detail:v3,headVolume:vh,headStats:{...headStats,nodes:headNodes},surfaceStats,mesh:M3,rawMesh:Mraw,basisMesh:M0,gitter:cells,bilder:full.length,vertices:M3.V.length/3,faces:M3.I.length/3,basisVertices:M0.V.length/3};
+  prog(1);const {marks:netzMarks,...netzStats}=netzPruefung(M3),armStats=armHaltungsCheck(frames),armSchnitte=armFreiraum(M3,J,Hb);return{netzMarks,netzStats,armStats,armSchnitte,gelenke:J,basis:v0,raw:vraw,detail:v3,headVolume:vh,headStats:{...headStats,nodes:headNodes},surfaceStats,mesh:M3,rawMesh:Mraw,basisMesh:M0,gitter:cells,bilder:full.length,vertices:M3.V.length/3,faces:M3.I.length/3,basisVertices:M0.V.length/3};
  }
  // je Drehung ein eigener Körper
  const nT=max(1,floor(total+.06));const res=[];let all=null;const allF=F.map(f=>f.e||0),em=median(allF);
@@ -522,11 +522,79 @@ function netzBeruhigen(m,limit=.003){
 // Bildausschnitt einer zweiten Kamera: Wie viel kleiner zeigt B dasselbe wie A? Graubilder w x h gleicher Größe
 function ausschnitt(A,B,w,h){const z=8,W=floor(w/z),H=floor(h/z);const kl=G=>{const o=new Float32Array(W*H);for(let y=0;y<H;y++)for(let x=0;x<W;x++){let s=0;for(let b=0;b<z;b++)for(let a=0;a<z;a++)s+=G[(y*z+b)*w+x*z+a];o[y*W+x]=s/z/z}const m=box(o,W,H,9);return o.map((v,i)=>v-m[i])};const a=kl(A),b=kl(B);let best={n:0,s:1};
  for(let s=.36;s<1.12;s*=1.02)for(let dy=-7;dy<=7;dy++)for(let dx=-5;dx<=5;dx++){let ab=0,aa=0,bb=0;for(let y=3;y<H-3;y+=2)for(let x=3;x<W-3;x+=2){const u=round((x-W/2)*s+W/2+dx),v=round((y-H/2)*s+H/2+dy);if(u<0||v<0||u>=W||v>=H)continue;const p=a[y*W+x],q=b[v*W+u];ab+=p*q;aa+=p*p;bb+=q*q}const n=ab/sqrt(aa*bb+1);if(n>best.n)best={n,s}}return best}
-return{oben,teil,KO,WEICH,knoten,putz,platz,ausschnitt,refineDoor,findDoor,seekDoor,spread,normals,median,mean,sd,solve,lm,rot,mkCam,proj,ray,solveCamera,contours,simplify,silhouette,deckung,coverage,sdf,samp,feats,yawOf,wrap,unwrap,smooth,trackYaw,carve,grid,surface,align,heightScale,mesh,meshVolume,ply,slices,measure,rebuild}})();
+// 1.8: Nur Anzeigemodell. Das Messnetz bleibt unverändert.
+const a18sub=(a,b)=>a.map((v,i)=>v-b[i]),a18add=(a,b)=>a.map((v,i)=>v+b[i]),a18mul=(a,s)=>a.map(v=>v*s),a18dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0),a18len=a=>hypot(...a),a18norm=a=>a18mul(a,1/(a18len(a)||1)),a18cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],a18smooth=t=>{t=max(0,min(1,t));return t*t*(3-2*t)};
+function a18quat(a,b){a=a18norm(a);b=a18norm(b);const v=a18cross(a,b),c=max(-1,min(1,a18dot(a,b)));if(c<-.999999){const u=a18norm(a18cross(a,abs(a[0])<.9?[1,0,0]:[0,1,0]));return [0,...u]}return a18norm([1+c,...v])}
+function a18qmix(a,b,t){const sign=a18dot(a,b)<0?-1:1;return a18norm(a.map((x,i)=>x*(1-t)+b[i]*sign*t))}
+function a18qrot(q,p){const u=q.slice(1),v=a18mul(a18cross(u,p),2);return a18add(p,a18add(a18mul(v,q[0]),a18cross(u,v)))}
+function a18seg(P,A,B){const v=a18sub(B,A),d=a18sub(P,A),l=a18dot(v,v),t=l?max(0,min(1,a18dot(d,v)/l)):0;return a18len(a18sub(d,a18mul(v,t)))}
+function armAnzeige(m,J,H,anteil=1){
+ anteil=max(0,min(1,anteil));
+ const fail=reason=>({used:false,reason,mesh:m});
+ if(!Array.isArray(J)||J.length<19||J.some(p=>!Array.isArray(p)||p.length!==3||!p.every(Number.isFinite)))return fail('Gelenkdaten fehlen.');
+ const center=J[1][0],arms=[];
+ for(const ids of [[3,4,5,17],[6,7,8,18]]){
+  const [A,B,C,D]=ids.map(i=>J[i]),side=Math.sign(A[0]-center),u=a18sub(B,A),f=a18sub(C,B),l1=a18len(u),l2=a18len(f);
+  if(!side||side*u[0]<.055*H||C[1]<A[1]-.045*H||l1<.08*H||l1>.27*H||l2<.07*H||l2>.25*H)return fail('Armhaltung oder Gelenklängen passen nicht sicher zur Hocharm-Pose.');
+  const t1=28*PI/180,t2=20*PI/180,dir1=[side*sin(t1),-cos(t1),0],dir2=[side*sin(t2),-cos(t2),0],r1=a18qmix([1,0,0,0],a18quat(u,dir1),anteil),r2=a18qmix([1,0,0,0],a18quat(f,dir2),anteil),B2=a18add(A,a18qrot(r1,u));
+  arms.push({A,B,C,D,side,B2,r1,r2});
+ }
+ // Gelenkbereiche werden lokal weich gemischt; Rumpf und Kopf erhalten keinen Armversatz.
+ const V=new Float32Array(m.V),orig=m.V, s=H/1.8;let moved=0;
+ for(let i=0;i<V.length;i+=3){
+  const P=[orig[i],orig[i+1],orig[i+2]],arm=arms.find(a=>a.side*(P[0]-center)>0);
+  if(!arm||P[1]<arm.A[1]-.35*s)continue;
+  const {A,B,C,D,side,B2,r1,r2}=arm;
+  const d1=a18seg(P,A,B),d2=min(a18seg(P,B,C),a18seg(P,C,D)),d=min(d1,d2);
+  const trunk=min(a18seg(P,J[1],J[2])/(.21*s),a18seg(P,J[0],J[1])/(.09*s),a18len(a18sub(P,J[0]))/(.12*s));
+  const owner=a18smooth(.5+(trunk-d/(.075*s))/.9);
+  const shoulder=a18smooth((a18len(a18sub(P,A))-.025*s)/(.10*s));
+  const armWeight=owner*shoulder*a18smooth((.17*s-d)/(.05*s));
+  if(armWeight<.0001)continue;
+  const elbow=a18smooth(.5+(d1-d2)/(.10*s)),rot=a18qmix(r1,r2,elbow);
+  const target=a18add(B2,a18qrot(rot,a18sub(P,B)));
+  for(let k=0;k<3;k++)V[i+k]=P[k]+armWeight*(target[k]-P[k]);
+  moved++;
+ }
+ if(!moved)return fail('Keine sicher zugeordneten Armflächen.');
+ // Schutz vor grob überdehnten Dreieckskanten; keine Behauptung über anatomische Richtigkeit.
+ let badly=0,all=0,maxStretch=1;
+ for(let i=0;i<m.I.length;i+=3)for(let k=0;k<3;k++){const a=m.I[i+k]*3,b=m.I[i+(k+1)%3]*3;const l=hypot(orig[a]-orig[b],orig[a+1]-orig[b+1],orig[a+2]-orig[b+2]);if(l<.0003)continue;const q=hypot(V[a]-V[b],V[a+1]-V[b+1],V[a+2]-V[b+2])/l;maxStretch=max(maxStretch,q);if(q>2.5||q<.25)badly++;all++}
+ if(!all||badly/all>.008||maxStretch>7)return {...fail('Armverformung erzeugt zu stark verzerrte Dreiecke.'),edgeDistortion:badly/all,maxStretch};
+ return{used:true,mesh:{V,I:m.I},anteil,moved,edgeDistortion:badly/all,maxStretch,reason:'Nur visualisierte, abgesenkte Armhaltung; nicht für Volumen oder Umfänge.'}
+}
+function netzPruefung(m){
+ const n=m.V.length/3,keys=new Float64Array(m.I.length),marks=new Uint8Array(n);let ix=0,degenerate=0;
+ for(let i=0;i<m.I.length;i+=3){const a=m.I[i],b=m.I[i+1],c=m.I[i+2];if(a===b||b===c||a===c){degenerate++;marks[a]=marks[b]=marks[c]=1}for(let k=0;k<3;k++){const p=m.I[i+k],q=m.I[i+(k+1)%3];keys[ix++]=2*(min(p,q)*n+max(p,q))+(p>q?1:0)}}
+ keys.sort();let boundary=0,multiple=0,winding=0,edges=0;
+ for(let i=0;i<keys.length;){const k=floor(keys[i]/2);let j=i+1;while(j<keys.length&&floor(keys[j]/2)===k)j++;const c=j-i;edges++;if(c===1)boundary++;else if(c>2)multiple++;else if(keys[i]===keys[i+1])winding++;if(c!==2||keys[i]===keys[i+1]){marks[floor(k/n)]=1;marks[k%n]=1}i=j}
+ const spread=marks.slice();for(let i=0;i<m.I.length;i+=3){const a=m.I[i],b=m.I[i+1],c=m.I[i+2];if(marks[a]||marks[b]||marks[c])spread[a]=spread[b]=spread[c]=1}
+ return{marks:spread,edges,boundary,multiple,winding,degenerate,closed:boundary===0&&multiple===0&&winding===0&&degenerate===0};
+}
+// Horizontale Schnitte: nur wirklich getrennte, ausreichend große Konturen zählen.
+function armFreiraum(m,J,H){
+ if(!J?.[0]||!J?.[1])return[];
+ const n=m.V.length/3,V=m.V,I=m.I,center=J[0][0];
+ return[5/6,31/36,8/9].map(level=>{
+  const y=level*H+0.0001,ids=new Map(),parents=[],xs=[];
+  const root=i=>{while(parents[i]!==i){parents[i]=parents[parents[i]];i=parents[i]}return i};
+  const vertex=(a,b)=>{if(a>b)[a,b]=[b,a];const key=a*n+b;if(ids.has(key))return ids.get(key);const i=parents.length,t=(y-V[a*3+1])/(V[b*3+1]-V[a*3+1]);parents.push(i);xs.push(V[a*3]+t*(V[b*3]-V[a*3]));ids.set(key,i);return i};
+  for(let i=0;i<I.length;i+=3){const hits=[];for(let k=0;k<3;k++){const a=I[i+k],b=I[i+(k+1)%3];if((V[a*3+1]<y)!==(V[b*3+1]<y))hits.push(vertex(a,b))}if(hits.length===2){const a=root(hits[0]),b=root(hits[1]);parents[a]=b}}
+  const groups=new Map();for(let i=0;i<parents.length;i++){const k=root(i),g=groups.get(k)||{n:0,x:0};g.n++;g.x+=xs[i];groups.set(k,g)}
+  const parts=[...groups.values()].filter(g=>g.n>=10).map(g=>g.x/g.n-center);
+  return{height:y,components:parts.length,separated:parts.some(x=>x<-.10*H)&&parts.some(x=>abs(x)<.06*H)&&parts.some(x=>x>.10*H)};
+ })
+}
+function armHaltungsCheck(fr){
+ let raised=0,visible=0,visibleRaised=0;for(const f of fr){if(!f.L||f.L.length<23)continue;const o=oben(f);if(o)raised++;if([11,12,13,14,15,16].every(i=>(f.L[i].visibility??1)>.6)){visible++;if(o)visibleRaised++}}
+ return{total:fr.length,raised,visible,visibleRaised}
+}
+
+return{armAnzeige,netzPruefung,armFreiraum,armHaltungsCheck,oben,teil,KO,WEICH,knoten,putz,platz,ausschnitt,refineDoor,findDoor,seekDoor,spread,normals,median,mean,sd,solve,lm,rot,mkCam,proj,ray,solveCamera,contours,simplify,silhouette,deckung,coverage,sdf,samp,feats,yawOf,wrap,unwrap,smooth,trackYaw,carve,grid,surface,align,heightScale,mesh,meshVolume,ply,slices,measure,rebuild}})();
 if(typeof module!=='undefined')module.exports=KERN;
 </script>
 <script type="module">
-const VERSION='1.7.0',K=KERN,$=i=>document.getElementById(i),LANG=960;
+const VERSION='1.8.0',K=KERN,$=i=>document.getElementById(i),LANG=960;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const zahl=(v,n=1)=>Number.isFinite(v)?v.toFixed(n).replace('.',','):'–';
 const lies=i=>{const v=parseFloat(String($(i).value).replace(',','.'));return Number.isFinite(v)?v:NaN};
@@ -773,8 +841,8 @@ function ergebnis(r,a,{pr,st,gw,zeit}){const Hb=pr.groesse/100,hin=[...a.hin];co
   umrisse:a.fr.map(f=>({lage:f.lage,t:+f.t.toFixed(3),winkel:+f.yaw.toFixed(4),linien:f.cs,punkte:f.L.map(p=>[+p.x.toFixed(4),+p.y.toFixed(4),+p.visibility.toFixed(2)])})),bahn:r.bahn.map(b=>b.map(v=>+v.toFixed(4))),ply:K.ply(r.mesh,kom),imOrdner:false,gesichert:false}}
 /* ---------- Anzeige ---------- */
 function plyLesen(u){const t=new TextDecoder('latin1').decode(u.subarray(0,1000));const p=t.indexOf('end_header\n')+11,nv=+/vertex (\d+)/.exec(t)[1],nf=+/face (\d+)/.exec(t)[1];const d=new DataView(u.buffer,u.byteOffset+p);const V=new Float32Array(nv*3),I=new Uint32Array(nf*3);for(let i=0;i<nv*3;i++)V[i]=d.getFloat32(i*4,true)/1000;let o=nv*12;for(let i=0;i<nf;i++,o+=13)for(let j=0;j<3;j++)I[3*i+j]=d.getInt32(o+1+4*j,true);return{V,I}}
-function drehbild(c,m,H,detail=false){const gl=c.getContext('webgl');if(!gl||!gl.getExtension('OES_element_index_uint'))return;const N=K.normals(m);const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o};const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,'attribute vec3 a,n;uniform vec4 u;uniform float h,center;varying float l;void main(){float c=cos(u.x),s=sin(u.x);vec3 q=vec3(c*a.x+s*a.z,a.y-center,c*a.z-s*a.x);vec3 k=vec3(c*n.x+s*n.z,n.y,c*n.z-s*n.x);l=.3+.7*max(0.,dot(normalize(k),normalize(vec3(-.45,.55,.7))));gl_Position=vec4(q.x*u.y,q.y*u.z,-q.z*.3,1.);}'));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'precision mediump float;varying float l;void main(){gl_FragColor=vec4(vec3(.79,.81,.83)*l,1.);}'));gl.linkProgram(p);gl.useProgram(p);
- const at=(n,d)=>{gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,d,gl.STATIC_DRAW);const l=gl.getAttribLocation(p,n);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,3,gl.FLOAT,false,0,0)};at('a',m.V);at('n',N);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,m.I,gl.STATIC_DRAW);gl.enable(gl.DEPTH_TEST);let w=.4,zoom=1,center=H*.5;const mal=()=>{const r=devicePixelRatio||1;c.width=c.clientWidth*r;c.height=c.clientHeight*r;gl.viewport(0,0,c.width,c.height);const s=1.88/H*zoom;gl.uniform1f(gl.getUniformLocation(p,'center'),center);gl.uniform4f(gl.getUniformLocation(p,'u'),w,s*c.height/c.width,s,0);gl.uniform1f(gl.getUniformLocation(p,'h'),H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.drawElements(gl.TRIANGLES,m.I.length,gl.UNSIGNED_INT,0)};mal();let x=null;c.onpointerdown=e=>{x=e.clientX;c.setPointerCapture(e.pointerId)};c.onpointermove=e=>{if(x===null)return;w+=(e.clientX-x)*.012;x=e.clientX;mal()};c.onpointerup=c.onpointercancel=()=>x=null;return kopf=>{zoom=kopf?3.5:1;center=kopf?H*.92:H*.5;mal()}}
+function drehbild(c,m,H,detail=false,marks=null){const gl=c.getContext('webgl');if(!gl||!gl.getExtension('OES_element_index_uint'))return;const N=K.normals(m);const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o};const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,'attribute vec3 a,n;attribute float qa;uniform vec4 u;uniform float h,center;varying vec3 vn;varying float risk;void main(){float c=cos(u.x),s=sin(u.x);vec3 q=vec3(c*a.x+s*a.z,a.y-center,c*a.z-s*a.x);vn=vec3(c*n.x+s*n.z,n.y,c*n.z-s*n.x);risk=qa;gl_Position=vec4(q.x*u.y,q.y*u.z,-q.z*.3,1.);}'));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'precision mediump float;varying vec3 vn;varying float risk;void main(){vec3 n=normalize(vn);float key=max(0.,dot(n,normalize(vec3(-.55,.65,.65))));float fill=max(0.,dot(n,normalize(vec3(.75,.2,.4))));float spec=pow(max(0.,dot(n,normalize(vec3(-.3,.35,1.)))),22.);vec3 clay=vec3(.76,.70,.65)*(.34+.48*key+.18*fill)+vec3(.055)*spec;vec3 warn=vec3(1.,.34,.08)*(.65+.35*key);gl_FragColor=vec4(mix(clay,warn,smoothstep(.03,.35,risk)),1.);}'));gl.linkProgram(p);gl.useProgram(p);
+ const at=(n,d,size=3)=>{gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,d,gl.STATIC_DRAW);const l=gl.getAttribLocation(p,n);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,size,gl.FLOAT,false,0,0)};at('a',m.V);at('n',N);at('qa',marks?Float32Array.from(marks):new Float32Array(m.V.length/3),1);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,m.I,gl.STATIC_DRAW);gl.enable(gl.DEPTH_TEST);let w=.4,zoom=1,center=H*.5;const mal=()=>{const r=devicePixelRatio||1;c.width=c.clientWidth*r;c.height=c.clientHeight*r;gl.viewport(0,0,c.width,c.height);const s=1.88/H*zoom;gl.uniform1f(gl.getUniformLocation(p,'center'),center);gl.uniform4f(gl.getUniformLocation(p,'u'),w,s*c.height/c.width,s,0);gl.uniform1f(gl.getUniformLocation(p,'h'),H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.drawElements(gl.TRIANGLES,m.I.length,gl.UNSIGNED_INT,0)};mal();let x=null;c.onpointerdown=e=>{x=e.clientX;c.setPointerCapture(e.pointerId)};c.onpointermove=e=>{if(x===null)return;w+=(e.clientX-x)*.012;x=e.clientX;mal()};c.onpointerup=c.onpointercancel=()=>x=null;return kopf=>{zoom=kopf?3.5:1;center=kopf?H*.92:H*.5;mal()}}
 /* Unbrauchbar ist eine Messung, wenn die Umrisse keinen gemeinsamen Körper ergeben oder der Maßstab nicht stimmt */
 const taugt=m=>m.passung>=.9&&Math.abs(m.kontrolle.groesse_nach_tuer_m/(m.groesse_cm/100)-1)<=.1;
 function zeigErg(m){const z=(n,v,h)=>`<div><dt><span>${n}</span><b>${v}</b></dt><dd>${h}</dd></div>`,cm=v=>zahl(v*100)+' cm',u=m.umf;const nd=m.drehungen.length;
@@ -798,7 +866,7 @@ function detailArgs(m){
 }
 function detailPanel(m,host,sofort=false){
  const el=document.createElement('section');el.className='info';
- el.innerHTML='<h3 style="margin-top:0">Geometrie · 3 mm (verbessert, experimentell)</h3><p class="m">Unabhängige Kopfausrichtung mit Kontrollpunkt, lokale Umrissrekonstruktion und begrenzte Netzberuhigung. Keine Tiefenkarte oder erfundenen Gesichtszüge. Die Standardmessung bleibt unverändert.</p><div class="r"><button data-run>Verbessertes Detailmodell berechnen</button><button data-cancel hidden>Abbrechen</button></div><p data-msg class="m" role="status"></p><progress data-p max="1" value="0" hidden></progress><div data-res></div>';
+ el.innerHTML='<h3 style="margin-top:0">Geometrie · 3 mm (experimentell)</h3><p class="m">Messhaltung: Arme wie bisher oben. Detailansicht mit Kopfausrichtung, Netzprüfung und separater Haltungsprobe. Keine Tiefenkarte oder erfundenen Gesichtszüge. Die Standardmessung bleibt unverändert.</p><div class="r"><button data-run>Verbessertes Detailmodell berechnen</button><button data-cancel hidden>Abbrechen</button></div><p data-msg class="m" role="status"></p><progress data-p max="1" value="0" hidden></progress><div data-res></div>';
  if(host.id==='erg'&&host.querySelector('dl'))host.insertBefore(el,host.querySelector('dl'));else host.append(el);
  const rawmsg=document.createElement('p');rawmsg.className='m';rawmsg.setAttribute('role','status');rawmsg.textContent=rawSpeicherStatus.get(m.id)||(m.aufnahmebilder_pfad?'Gespeichert: '+m.aufnahmebilder_pfad:'');if(rawmsg.textContent)el.append(rawmsg);
  const frames=detailFrameCache.get(m.id);if(frames?.length){const box=document.createElement('div');box.className='r';const save=document.createElement('button'),forget=document.createElement('button');save.textContent='Aufnahmebilder im Volumenspur-Ordner sichern (ZIP)';forget.textContent='Aufnahmebilder verwerfen';box.append(save,forget);el.append(box);if(!rawmsg.isConnected)el.append(rawmsg);
@@ -808,15 +876,18 @@ function detailPanel(m,host,sofort=false){
  const run=el.querySelector('[data-run]'),msg=el.querySelector('[data-msg]'),pg=el.querySelector('[data-p]'),res=el.querySelector('[data-res]'),cancel=el.querySelector('[data-cancel]');
  if(!m.umrisse?.length){run.disabled=true;msg.textContent='Keine gespeicherten Umrisse verfügbar.';return}
  run.onclick=async()=>{if(detailBusy||laeuft){msg.textContent='Bitte warte, bis die laufende Berechnung beendet ist.';return}detailBusy=true;run.disabled=true;el.scrollIntoView({block:'start'});const ctl=new AbortController();cancel.hidden=false;cancel.onclick=()=>ctl.abort();pg.hidden=false;pg.value=0;res.textContent='';msg.textContent='Berechne Referenz, 3-mm-Rohnetz und verbesserte Geometrie … Das kann mehrere Minuten dauern.';let wl;try{try{wl=await navigator.wakeLock?.request('screen')}catch{} const r=await rechne('detail',detailArgs(m),p=>{pg.value=p;msg.textContent='Geometrie wird berechnet: '+Math.round(p*100)+' %'},ctl.signal);cancel.hidden=true;pg.hidden=true;const d=r.detail-r.basis;
- const hs=r.headStats,ss=r.surfaceStats;
+ const hs=r.headStats,ss=r.surfaceStats,ns=r.netzStats,as=r.armStats,cuts=r.armSchnitte;
  const headInfo=hs.before!=null?'Kontrollpunkt Nase: '+zahl(hs.before,2)+' → '+zahl(hs.after,2)+' px (Median, nicht als Messgenauigkeit zu verstehen). '+(hs.used?hs.corrected+' Bilder separat ausgerichtet.':'Kopfanpassung nicht übernommen.'):'Zu wenige geeignete Kopfansichten; keine Kopfanpassung.';
- res.innerHTML='<dl><div><dt>6 mm (gemeinsames Modell)<b>'+zahl(r.basis,2)+' l</b></dt></div><div><dt>3 mm, roh<b>'+zahl(r.raw,2)+' l</b></dt></div><div><dt>3 mm, verbessert<b>'+zahl(r.detail,2)+' l</b></dt><dd>Gegen 3-mm-Rohnetz: '+(r.detail>=r.raw?'+':'')+zahl(r.detail-r.raw,2)+' l. Standardmessung unverändert.</dd></div><div><dt>Kopfausrichtung<b>'+(hs.used?'Übernommen':'Nicht übernommen')+'</b></dt><dd>'+esc(headInfo)+'</dd></div><div><dt>Netzberuhigung<b>'+(ss.used?'Übernommen':'Nicht übernommen')+'</b></dt><dd>Maximal '+zahl(ss.maxMove,2)+' mm Punktverschiebung. Volumenänderung nur durch Glättung: '+zahl(ss.volumeDelta,3)+' l.</dd></div><div><dt>Netzpunkte<b>'+r.vertices.toLocaleString('de-DE')+'</b></dt><dd>'+r.bilder+' ausgerichtete Bilder; '+r.faces.toLocaleString('de-DE')+' Dreiecke.</dd></div></dl><div class="r"><button data-base>6 mm</button><button data-raw>3 mm roh</button><button data-fine class="p">3 mm verbessert</button><button data-head>Kopf vergrößern</button></div><div data-view></div><p data-label class="m"></p><div class="r"><button data-ply>Verbessertes PLY speichern</button><button data-json>Vergleich speichern (JSON)</button></div><p class="m">Alle Volumina hier beziehen sich auf das gemeinsame Modell, nicht den Mittelwert einzelner Drehungen. Oberflächenvertiefungen, die keine Silhouette zeigt, bleiben ungemessen. Der Verbesserungsmodus ändert die Standardmessung nicht.</p>';
- const view=res.querySelector('[data-view]'),lbl=res.querySelector('[data-label]');let mode='fine',head=false,focus=null;
- const draw=()=>{const old=view.querySelector('canvas'),gl=old?.getContext('webgl');gl?.getExtension('WEBGL_lose_context')?.loseContext();view.textContent='';const c=document.createElement('canvas');c.className='m3';c.setAttribute('aria-label','Drehbares Geometriemodell');view.append(c);focus=drehbild(c,mode==='fine'?r.mesh:mode==='raw'?r.rawMesh:r.basisMesh,m.groesse_cm/100,true);if(focus)focus(head);lbl.textContent=focus?({fine:'3 mm verbessert',raw:'3 mm roh',base:'6 mm'}[mode])+' · Zum Drehen ziehen.':'3D-Darstellung nicht verfügbar; PLY kann gespeichert werden.';for(const k of ['base','raw','fine'])res.querySelector('[data-'+k+']').classList.toggle('p',mode===k)};
- for(const k of ['base','raw','fine'])res.querySelector('[data-'+k+']').onclick=()=>{mode=k;draw()};res.querySelector('[data-head]').onclick=e=>{head=!head;focus?.(head);e.currentTarget.textContent=head?'Ganzer Körper':'Kopf vergrößern'};draw();
+ res.innerHTML='<dl><div><dt>6 mm (gemeinsames Modell)<b>'+zahl(r.basis,2)+' l</b></dt></div><div><dt>3 mm, roh<b>'+zahl(r.raw,2)+' l</b></dt></div><div><dt>3 mm, verbessert<b>'+zahl(r.detail,2)+' l</b></dt><dd>Gegen 3-mm-Rohnetz: '+(r.detail>=r.raw?'+':'')+zahl(r.detail-r.raw,2)+' l. Standardmessung unverändert.</dd></div><div><dt>Kopfausrichtung<b>'+(hs.used?'Übernommen':'Nicht übernommen')+'</b></dt><dd>'+esc(headInfo)+'</dd></div><div><dt>Netzberuhigung<b>'+(ss.used?'Übernommen':'Nicht übernommen')+'</b></dt><dd>Maximal '+zahl(ss.maxMove,2)+' mm Punktverschiebung. Volumenänderung nur durch Glättung: '+zahl(ss.volumeDelta,3)+' l.</dd></div><div><dt>Netzpunkte<b>'+r.vertices.toLocaleString('de-DE')+'</b></dt><dd>'+r.bilder+' ausgerichtete Bilder; '+r.faces.toLocaleString('de-DE')+' Dreiecke.</dd></div><div><dt>Netzprüfung<b>'+ (ns.closed?'Geschlossen':'Auffällige Kanten')+'</b></dt><dd>'+ns.boundary+' Randkanten, '+ns.multiple+' mehrfach belegte Kanten, '+ns.winding+' Orientierungsfehler. Orange markiert nur erkannte Netzfehler, nicht alle ungemessenen Vertiefungen.</dd></div><div><dt>Armhaltung<b>'+as.raised+' von '+as.total+' Bildern</b></dt><dd>Handgelenke im Mittel auf Schulterhöhe oder darüber. '+as.visible+' Bilder mit hinreichend sichtbaren Schulter-, Ellbogen- und Handgelenkpunkten (Schätzung).</dd></div><div><dt>Freiraum am Kopf<b>'+cuts.filter(c=>c.separated).length+' von '+cuts.length+' Schnitten</b></dt><dd>'+cuts.map(c=>zahl(c.height*100,0)+' cm: '+(c.separated?'Kopf und beide Arme getrennt':'Trennung nicht bestätigt')).join(' · ')+'. Das beweist keine vollständige Erfassung der Achsel- und Armbeugen.</dd></div></dl><div class="r"><button data-base>6 mm</button><button data-raw>3 mm roh</button><button data-fine class="p">3 mm verbessert</button><button data-head>Kopf vergrößern</button><button data-quality>Netzfehler markieren</button><button data-pose>Arme absenken (Probe)</button></div><p data-pose-msg class="m" role="status"></p><div data-view></div><p data-label class="m"></p><div class="r"><button data-ply>Verbessertes PLY speichern</button><button data-json>Vergleich speichern (JSON)</button></div><p class="m">Alle Volumina hier beziehen sich auf das gemeinsame Modell, nicht den Mittelwert einzelner Drehungen. Oberflächenvertiefungen, die keine Silhouette zeigt, bleiben ungemessen. Der Verbesserungsmodus ändert die Standardmessung nicht.</p>';
+ const view=res.querySelector('[data-view]'),lbl=res.querySelector('[data-label]'),poseBtn=res.querySelector('[data-pose]'),qualityBtn=res.querySelector('[data-quality]'),poseMsg=res.querySelector('[data-pose-msg]');let mode='fine',head=false,focus=null,quality=false,poseResult=null;
+ const draw=()=>{const old=view.querySelector('canvas'),gl=old?.getContext('webgl');gl?.getExtension('WEBGL_lose_context')?.loseContext();view.textContent='';const c=document.createElement('canvas');c.className='m3';c.setAttribute('aria-label','Drehbares Geometriemodell');view.append(c);const data=mode==='pose'?poseResult.mesh:mode==='fine'?r.mesh:mode==='raw'?r.rawMesh:r.basisMesh;focus=drehbild(c,data,m.groesse_cm/100,true,mode==='fine'&&quality?r.netzMarks:null);if(focus)focus(head);lbl.textContent=focus?({fine:'3 mm verbessert',raw:'3 mm roh',base:'6 mm',pose:'Veränderte Haltung · ausschließlich Anzeige'}[mode])+(mode==='fine'&&quality?' · Orange: erkannte Netzfehler':'')+' · Zum Drehen ziehen.':'3D-Darstellung nicht verfügbar; PLY kann gespeichert werden.';for(const k of ['base','raw','fine'])res.querySelector('[data-'+k+']').classList.toggle('p',mode===k);qualityBtn.classList.toggle('p',mode==='fine'&&quality);poseBtn.classList.toggle('p',mode==='pose');};
+ for(const k of ['base','raw','fine'])res.querySelector('[data-'+k+']').onclick=()=>{mode=k;quality=false;draw()};
+ qualityBtn.onclick=()=>{quality=!(mode==='fine'&&quality);mode='fine';draw()};
+ poseBtn.onclick=async()=>{if(mode==='pose'){mode='fine';draw();return}if(!poseResult){poseBtn.disabled=true;poseMsg.textContent='Gelenke und Verzerrung werden geprüft …';await warte(0);try{poseResult=K.armAnzeige(r.mesh,r.gelenke,m.groesse_cm/100)}catch(e){poseResult={used:false,reason:e.message||'Verformung nicht möglich.'}}finally{poseBtn.disabled=false}}if(!poseResult.used){mode='fine';quality=false;draw();poseMsg.textContent='Absenkung nicht übernommen: '+poseResult.reason+' '+(Number.isFinite(poseResult.edgeDistortion)?(zahl(poseResult.edgeDistortion*100,2)+' % stark verzerrte Kanten. '):'')+'Messhaltung bleibt sichtbar.';return}mode='pose';quality=false;head=false;res.querySelector('[data-head]').textContent='Kopf vergrößern';poseMsg.textContent='Experimentelle Haltungsprobe, nicht gemessen. PLY, Volumen und Umfänge bleiben in Messhaltung.';draw()};
+ res.querySelector('[data-head]').onclick=e=>{head=!head;focus?.(head);e.currentTarget.textContent=head?'Ganzer Körper':'Kopf vergrößern'};draw();
  const name=stamm(m)+(m.version===VERSION?'':'_'+VERSION)+'_Detail';
  const plyDatei=()=>new File([K.ply(r.mesh,['Volumenspur '+VERSION+' experimentell','Gitter 3 mm, Einheit mm, y nach oben','Kopfausrichtung und begrenzte Netzberuhigung; keine Tiefenmessung'])],name+'.ply',{type:'application/octet-stream'});
- const jsonDatei=()=>new File([JSON.stringify({version:VERSION,quelle:m.id,quellversion:m.version,gitter_mm:3,basis_gitter_mm:6,standardvolumen_l:m.volumen,gesamt_6mm_l:r.basis,gesamt_3mm_roh_l:r.raw,gesamt_3mm_l:r.detail,differenz_l:d,kopf:r.headStats,netzberuhigung:r.surfaceStats,bilder:r.bilder,netzpunkte:r.vertices,dreiecke:r.faces,experimentell:true},null,2)],name+'.json',{type:'application/json'});
+ const jsonDatei=()=>new File([JSON.stringify({version:VERSION,quelle:m.id,quellversion:m.version,gitter_mm:3,basis_gitter_mm:6,standardvolumen_l:m.volumen,gesamt_6mm_l:r.basis,gesamt_3mm_roh_l:r.raw,gesamt_3mm_l:r.detail,differenz_l:d,kopf:r.headStats,netzberuhigung:r.surfaceStats,netzpruefung:r.netzStats,armhaltung:r.armStats,armschnitte:r.armSchnitte,haltungsprobe:poseResult?{used:poseResult.used,reason:poseResult.reason,edgeDistortion:poseResult.edgeDistortion,maxStretch:poseResult.maxStretch}:null,bilder:r.bilder,netzpunkte:r.vertices,dreiecke:r.faces,experimentell:true},null,2)],name+'.json',{type:'application/json'});
  const dl=async(file)=>{try{const result=await exportDatei(m,file);msg.textContent=result.text}catch(e){msg.textContent=e.name==='AbortError'?'Speichern abgebrochen.':'Nicht gespeichert: '+(e.message||e)}};
  res.querySelector('[data-ply]').onclick=()=>dl(plyDatei());
  res.querySelector('[data-json]').onclick=()=>dl(jsonDatei());
